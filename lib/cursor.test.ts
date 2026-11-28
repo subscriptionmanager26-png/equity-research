@@ -24,6 +24,8 @@ describe("buildCloudAgentPrompt", () => {
     assert.match(text, /financial-analysis/);
     assert.match(text, /HDFC Bank equity report/);
     assert.match(text, /artifacts\/<topic>-report\.md/);
+    assert.match(text, /Chat-only context/);
+    assert.match(text, /thread_context/);
   });
 
   it("lists downloadable file URLs", () => {

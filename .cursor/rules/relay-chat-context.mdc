@@ -1,0 +1,26 @@
+---
+description: Relay agents use only in-chat context for conversation history
+alwaysApply: true
+---
+
+# Relay chat-only context
+
+Cloud agents answering Telegram/Slack via Relay must treat **chat context** as closed:
+
+**Allowed for what was said / asked before in the thread**
+
+- Current user message
+- `thread_context` in the payload (when Relay provides it)
+- `files[]` attached to this run
+
+**Forbidden** (even when technically available)
+
+- HTTP to the Relay app (GET or POST), including `/api/jobs`, `/api/status`, or any deployment URL
+- Cursor Cloud `list-cloud-agents` / `batch-fetch-details`
+- GitHub/git history to reconstruct channel answers
+- Slack MCP or Telegram history unless it is exactly what Relay put in `thread_context`
+- Prior run artifacts or `~/research/` as a stand-in for “what we said in channel”
+
+If context is insufficient, say so — do not backfill.
+
+**New** instrument analysis in the current message: follow `financial-analysis` and use primary filings/sources per the skill (that is not chat-history backfill).
