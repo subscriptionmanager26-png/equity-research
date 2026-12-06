@@ -21,3 +21,10 @@ Every Cloud Agent environment installs a local SQLite database during `scripts/i
 - Path: `$HOME/.local/share/equity-research/prices/nifty-total-market-2y.sqlite`
 - Manifest: `data/prices-manifest.json` (source URLs + expected sha256)
 - Use `eod_adjusted` for returns, screens, and backtests; see `data/README.md`
+
+## US-listed quotes (Relay agents)
+
+- **Primary:** Nasdaq listing-exchange API via `scripts/fetch-us-nasdaq-quote.sh` (requires egress `api.nasdaq.com`).
+- **Fundamentals / governance:** SEC EDGAR (`data.sec.gov`, `www.sec.gov`) and NVIDIA IR (`nvidianews.nvidia.com`, `investor.nvidia.com`).
+- **Do not** use random GitHub CSV snapshots or research repos as the quote source.
+- Before any US equity memo: reconcile **material 8-K events** (CEO, restatements) against the latest filings in the submissions JSON.
