@@ -101,6 +101,7 @@ Optional: point Cursor cloud-agent **statusChange** webhooks at `{PUBLIC_URL}/ap
 | `SLACK_BOT_TOKEN` | Bot token (`xoxb-…`) for Vercel Events API |
 | `SLACK_SIGNING_SECRET` | Slack request signing secret for `/api/slack/events` |
 | `REPLY_WEBHOOK_SECRET` | Shared secret for `/api/reply` |
+| `DASHBOARD_SECRET` | Access key for the dashboard, `/api/jobs`, `/api/jobs/simulate` and `/api/trigger`. Unset = refused |
 | `PUBLIC_URL` | Optional public origin (`/api/reply`, Slack attachment URLs) |
 | `TELEGRAM_WEBHOOK_SECRET` | Only if you register `https://your-host/api/telegram/webhook` with Telegram |
 | `CURSOR_STATUS_WEBHOOK_SECRET` | Optional HMAC for Cursor status webhooks |

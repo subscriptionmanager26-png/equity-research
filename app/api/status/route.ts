@@ -3,12 +3,22 @@ import { NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
 
 import { publicStatus } from "@/lib/config";
+import { dashboardAuthError } from "@/lib/dashboard-auth";
 import { getJobCount } from "@/lib/jobs";
 import { getStore } from "@/lib/store";
 import { replyUrl } from "@/lib/cursor";
 import { listSlackInstalls } from "@/lib/slack-install";
 
-export async function GET() {
+export async function GET(request: Request) {
+  // Anonymous callers get configuration flags only: no chats, workspaces,
+  // bot identities or job counts, and no store reads.
+  if (dashboardAuthError(request)) {
+    return NextResponse.json({
+      ...publicStatus(),
+      replyUrl: replyUrl(),
+    });
+  }
+
   try {
     const [store, jobCount] = await Promise.all([getStore(), getJobCount()]);
     const status = publicStatus();

@@ -1,10 +1,14 @@
 import { NextResponse } from "next/server";
 
 import { getConfig } from "@/lib/config";
+import { dashboardAuthError } from "@/lib/dashboard-auth";
 import { addJobEvent, latestChat, listJobs } from "@/lib/jobs";
 import { deliverReply } from "@/lib/relay";
 
 export async function POST(request: Request) {
+  const denied = dashboardAuthError(request);
+  if (denied) return denied;
+
   const body = (await request.json().catch(() => null)) as {
     job_id?: string;
     message?: string;

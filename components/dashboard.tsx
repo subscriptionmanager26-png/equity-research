@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   ArrowUpRight,
   Bot,
@@ -23,6 +29,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AUTOMATION_PROMPT } from "@/lib/automation-prompt";
 
@@ -69,6 +76,41 @@ function hasInFlightJobs(list: Job[]) {
   );
 }
 
+
+const ACCESS_KEY_STORAGE = "relay.dashboardKey";
+const accessKeyListeners = new Set<() => void>();
+/** Fallback for browsers that block sessionStorage. */
+let accessKeyInMemory = "";
+
+function readAccessKey() {
+  try {
+    return window.sessionStorage.getItem(ACCESS_KEY_STORAGE) ?? accessKeyInMemory;
+  } catch {
+    return accessKeyInMemory;
+  }
+}
+
+function writeAccessKey(value: string) {
+  accessKeyInMemory = value;
+  try {
+    if (value) window.sessionStorage.setItem(ACCESS_KEY_STORAGE, value);
+    else window.sessionStorage.removeItem(ACCESS_KEY_STORAGE);
+  } catch {
+    // Keep the in-memory copy.
+  }
+  accessKeyListeners.forEach((listener) => listener());
+}
+
+function subscribeAccessKey(listener: () => void) {
+  accessKeyListeners.add(listener);
+  return () => {
+    accessKeyListeners.delete(listener);
+  };
+}
+
+function authHeaders(key: string): Record<string, string> {
+  return { Authorization: `Bearer ${key}` };
+}
 
 function CopyButton({ value, label }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false);
@@ -130,15 +172,50 @@ export function Dashboard() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
+  const accessKey = useSyncExternalStore(
+    subscribeAccessKey,
+    readAccessKey,
+    () => "",
+  );
+  const [keyInput, setKeyInput] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
   const jobsRef = useRef<Job[]>([]);
   const kickPollRef = useRef<(() => void) | null>(null);
 
+  const lock = useCallback((reason: string | null) => {
+    writeAccessKey("");
+    setAuthError(reason);
+    setStatus(null);
+    setJobs([]);
+    jobsRef.current = [];
+    setReady(false);
+    setLoadError(null);
+    setActionError(null);
+  }, []);
+
   const refresh = useCallback(async () => {
+    if (!accessKey) return false;
     try {
+      const headers = authHeaders(accessKey);
       const [statusRes, jobsRes] = await Promise.all([
-        fetch("/api/status"),
-        fetch("/api/jobs?limit=40"),
+        fetch("/api/status", { headers }),
+        fetch("/api/jobs?limit=40", { headers }),
       ]);
+      // Locked or signed out while the request was in flight.
+      if (readAccessKey() !== accessKey) return false;
+      if (jobsRes.status === 401) {
+        lock("That access key was not accepted.");
+        return false;
+      }
+      if (jobsRes.status === 503) {
+        const body = (await jobsRes.clone().json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        if (body?.error) {
+          lock(body.error);
+          return false;
+        }
+      }
       if (!statusRes.ok || !jobsRes.ok) {
         throw new Error("Could not load Relay status");
       }
@@ -165,9 +242,10 @@ export function Dashboard() {
       setLoadError(error instanceof Error ? error.message : "Load failed");
       return false;
     }
-  }, []);
+  }, [accessKey, lock]);
 
   useEffect(() => {
+    if (!accessKey) return;
     let cancelled = false;
     let timer: number | undefined;
 
@@ -218,7 +296,7 @@ export function Dashboard() {
       if (timer) window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [refresh]);
+  }, [accessKey, refresh]);
 
   async function sendMessage() {
     const prompt = text.trim();
@@ -228,9 +306,16 @@ export function Dashboard() {
     try {
       const response = await fetch("/api/trigger", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          ...authHeaders(accessKey),
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({ text: prompt }),
       });
+      if (response.status === 401) {
+        lock("That access key was not accepted.");
+        return;
+      }
       const payload = (await response.json()) as { error?: string };
       if (!response.ok) {
         throw new Error(payload.error ?? "Could not send to Cursor");
@@ -249,7 +334,14 @@ export function Dashboard() {
     setSimulating(true);
     setActionError(null);
     try {
-      const response = await fetch("/api/jobs/simulate", { method: "POST" });
+      const response = await fetch("/api/jobs/simulate", {
+        method: "POST",
+        headers: authHeaders(accessKey),
+      });
+      if (response.status === 401) {
+        lock("That access key was not accepted.");
+        return;
+      }
       const payload = (await response.json()) as { error?: string };
       if (!response.ok) {
         throw new Error(payload.error ?? "Simulate failed");
@@ -261,6 +353,53 @@ export function Dashboard() {
     } finally {
       setSimulating(false);
     }
+  }
+
+  if (!accessKey) {
+    return (
+      <div className="mx-auto flex w-full max-w-sm flex-col gap-6 px-4 py-16">
+        <h1 className="font-heading text-3xl tracking-tight text-white">
+          Relay
+        </h1>
+        <Card className="border-white/5 bg-zinc-950/60 ring-white/10">
+          <CardHeader>
+            <CardTitle>Dashboard locked</CardTitle>
+            <CardDescription>
+              Enter the DASHBOARD_SECRET set for this deployment. It is kept
+              for this browser tab only.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form
+              className="flex flex-col gap-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const next = keyInput.trim();
+                if (!next) return;
+                setAuthError(null);
+                setKeyInput("");
+                writeAccessKey(next);
+              }}
+            >
+              <Input
+                type="password"
+                aria-label="Access key"
+                autoComplete="current-password"
+                placeholder="Access key"
+                value={keyInput}
+                onChange={(event) => setKeyInput(event.target.value)}
+              />
+              {authError ? (
+                <p className="text-sm text-red-300">{authError}</p>
+              ) : null}
+              <Button type="submit" disabled={!keyInput.trim()}>
+                Unlock
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+    );
   }
 
   return (
@@ -282,15 +421,20 @@ export function Dashboard() {
             in chat.
           </p>
         </div>
-        <a
-          href="https://cursor.com/agents"
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 text-sm text-zinc-400 transition hover:text-white"
-        >
-          Cursor agents
-          <ArrowUpRight className="size-3.5" />
-        </a>
+        <div className="flex items-center gap-3">
+          <a
+            href="https://cursor.com/agents"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-sm text-zinc-400 transition hover:text-white"
+          >
+            Cursor agents
+            <ArrowUpRight className="size-3.5" />
+          </a>
+          <Button variant="ghost" size="sm" onClick={() => lock(null)}>
+            Lock
+          </Button>
+        </div>
       </header>
 
       {loadError ? (
