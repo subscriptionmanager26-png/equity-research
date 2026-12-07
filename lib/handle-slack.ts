@@ -14,6 +14,8 @@ import {
   fetchThreadContext,
   getSlackBotIdentity,
   isSlackBotMessage,
+  mentionedSlackUserIds,
+  slackEventPlainText,
   slackMessageIsAddressed,
   ackSlackWorking,
   sendSlackMessage,
@@ -56,6 +58,7 @@ export function classifySlackEvent(input: {
   trackedThread: boolean;
   relayOutbound?: boolean;
   mentionUserId?: string;
+  mentionUserIds?: string[];
 }) {
   if (input.relayOutbound) return "ignore" as const;
   if (input.type !== "app_mention" && input.type !== "message") {
@@ -68,6 +71,7 @@ export function classifySlackEvent(input: {
     channelId: input.channelId,
     channelType: input.channelType,
     mentionUserId: input.mentionUserId,
+    mentionUserIds: input.mentionUserIds,
   });
   if (!addressed) return "ignore" as const;
   if (isSlackThreadReply(input) && input.trackedThread) {
@@ -86,21 +90,40 @@ async function resolveSlackTeamContext(
   options?: SlackTeamContext,
 ): Promise<Required<Pick<SlackTeamContext, "teamId">> & SlackTeamContext> {
   const teamId = options?.teamId ?? event.team ?? "";
-  let mentionUserId = options?.mentionUserId;
-  if (teamId && !mentionUserId) {
+  const text = slackEventPlainText(event);
+  const mentioned = mentionedSlackUserIds(text);
+  const mentionUserIds: string[] = [];
+  const push = (id?: string) => {
+    if (id && !mentionUserIds.includes(id)) mentionUserIds.push(id);
+  };
+  push(options?.mentionUserId);
+  push(getConfig().slackMentionUserId);
+
+  // Env bot token is the Events API actor. Prefer it over a stale OAuth install
+  // whose botUserId no longer matches <@U…> after Slack strips @pocketedge.
+  const envBot = await getSlackBotIdentity(undefined, {
+    mentionedUserIds: mentioned,
+  }).catch((error) => {
+    console.error("[relay] Slack env bot identity lookup failed", error);
+    return null;
+  });
+  push(envBot?.userId);
+
+  if (teamId) {
     try {
       const install = await getSlackInstall(teamId);
-      mentionUserId = install?.botUserId;
+      push(install?.botUserId);
     } catch (error) {
-      // OAuth install lookup is optional when SLACK_BOT_TOKEN is set.
       console.error("[relay] Slack install lookup failed", error);
     }
   }
-  if (!mentionUserId) {
-    const bot = await getSlackBotIdentity(teamId || undefined).catch(() => null);
-    mentionUserId = bot?.userId;
-  }
-  return { teamId, mentionUserId };
+
+  const matched = mentionUserIds.find((id) => mentioned.includes(id));
+  return {
+    teamId,
+    mentionUserId: matched ?? mentionUserIds[0],
+    mentionUserIds,
+  };
 }
 
 export async function handleSlackEvent(
@@ -126,7 +149,7 @@ export async function handleSlackEvent(
     : undefined;
   const intent = classifySlackEvent({
     type: enriched.type,
-    text: enriched.text,
+    text: slackEventPlainText(enriched),
     ts: enriched.ts,
     thread_ts: enriched.thread_ts,
     channelId: enriched.channel,
@@ -134,6 +157,7 @@ export async function handleSlackEvent(
     trackedThread: Boolean(tracked),
     relayOutbound: false,
     mentionUserId: ctx.mentionUserId,
+    mentionUserIds: ctx.mentionUserIds,
   });
 
   if (intent === "ignore") {

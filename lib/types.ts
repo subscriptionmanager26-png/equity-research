@@ -154,6 +154,8 @@ export type SlackInboundEvent = {
   bot_id?: string;
   subtype?: string;
   metadata?: { event_type?: string };
+  /** Slack Block Kit payload — user mentions often live here, not in `text`. */
+  blocks?: unknown;
   files?: {
     id: string;
     name?: string;

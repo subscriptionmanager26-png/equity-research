@@ -98,6 +98,19 @@ describe("classifySlackEvent", () => {
       }),
       "mention",
     );
+    assert.equal(
+      classifySlackEvent({
+        type: "message",
+        text: "<@U0BS6CUGZLP> analyze nvda",
+        ts: "1.0",
+        channelId: "C0CHANNEL",
+        channelType: "channel",
+        trackedThread: false,
+        mentionUserId: "U0STALE",
+        mentionUserIds: ["U0STALE", "U0BS6CUGZLP"],
+      }),
+      "mention",
+    );
   });
 
   it("starts a new job only for pocketedge outside a tracked thread", () => {

@@ -28,7 +28,7 @@ Telegram and Slack stay separate. A Slack question is answered in that Slack thr
 
 ### Manual catch-up after downtime
 
-If Relay was down when Slack sent an event, that message is lost unless the user mentions again. For rare recovery, run a **manual** scan (costs Active CPU — use sparingly):
+Production also runs a **5-minute QStash catch-up** (`/api/slack/poll`) so a tagged `@pocketedge` is not lost if Slack Events is delayed. For an immediate scan:
 
 ```bash
 curl -fsS -H "Authorization: Bearer $CRON_SECRET" \

@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 
 import {
   explicitlyMentionsRelay,
+  mentionedSlackUserIds,
   messageTriggersRelay,
+  slackEventPlainText,
   slackMessageIsAddressed,
 } from "./slack";
 
@@ -31,6 +33,39 @@ describe("messageTriggersRelay", () => {
       explicitlyMentionsRelay("<@U0BOT> what is RELIANCE?", {
         mentionUserId: "U0BOT",
       }),
+      true,
+    );
+  });
+
+  it("matches a Slack-converted @pocketedge mention against any candidate bot id", () => {
+    assert.equal(
+      explicitlyMentionsRelay("<@U0BS6CUGZLP> analyze nvda", {
+        mentionUserId: "U0STALE",
+        mentionUserIds: ["U0STALE", "U0BS6CUGZLP"],
+      }),
+      true,
+    );
+    assert.deepEqual(mentionedSlackUserIds("<@U0BS6CUGZLP> analyze nvda"), [
+      "U0BS6CUGZLP",
+    ]);
+    assert.equal(
+      slackEventPlainText({
+        text: "analyze nvda",
+        blocks: [
+          {
+            type: "rich_text",
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "user", user_id: "U0BS6CUGZLP" },
+                  { type: "text", text: " analyze nvda" },
+                ],
+              },
+            ],
+          },
+        ],
+      }).includes("<@U0BS6CUGZLP>"),
       true,
     );
   });
