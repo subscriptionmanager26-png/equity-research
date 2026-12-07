@@ -4,6 +4,7 @@ import {
   getJob,
   getSlackThread,
   markSlackMessageProcessed,
+  releaseSlackMessageProcessed,
   rememberSlackThread,
 } from "@/lib/jobs";
 import { slackInboundDedupeKey } from "@/lib/slack-dedupe";
@@ -60,7 +61,7 @@ export function classifySlackEvent(input: {
   if (input.type !== "app_mention" && input.type !== "message") {
     return "ignore" as const;
   }
-  // Hard rule: only @pocketedge / app_mention. Untagged thread chatter is ignored.
+  // Channels require @pocketedge / app_mention. DMs to the bot are always addressed.
   const addressed = slackMessageIsAddressed({
     type: input.type,
     text: input.text,
@@ -154,18 +155,27 @@ export async function handleSlackEvent(
     return { ignored: true, reason: "duplicate_message" };
   }
 
-  if (intent === "follow_up") {
-    return handleThreadMessage(enriched, ctx);
+  const result =
+    intent === "follow_up"
+      ? await handleThreadMessage(enriched, ctx)
+      : await handleMention(enriched, ctx);
+  if (result && "error" in result && result.error) {
+    await releaseSlackMessageProcessed(dedupeKey).catch((error) => {
+      console.error("[relay] Slack message claim release failed", error);
+    });
   }
-  return handleMention(enriched, ctx);
+  return result;
 }
 
 async function handleMention(
   event: SlackInboundEvent,
   ctx: SlackTeamContext & { teamId: string },
 ) {
-  const bot = await getSlackBotIdentity(ctx.teamId || undefined);
-  if (isSlackBotMessage(event, bot.userId)) {
+  const bot = await getSlackBotIdentity(ctx.teamId || undefined).catch((error) => {
+    console.error("[relay] Slack bot identity lookup failed", error);
+    return null;
+  });
+  if (bot && isSlackBotMessage(event, bot.userId)) {
     return { ignored: true, reason: "bot_message" };
   }
 
@@ -177,13 +187,6 @@ async function handleMention(
       "[relay] Slack attachment will be inlined for Cursor (no PUBLIC_URL set)",
     );
   }
-  const threadContext = await fetchThreadContext({
-    channelId: event.channel,
-    threadTs,
-    excludeTs: event.ts,
-    teamId: ctx.teamId || undefined,
-    channelType: event.channel_type,
-  });
 
   if (!text && files.length === 0) {
     await sendSlackMessage({
@@ -209,6 +212,14 @@ async function handleMention(
     console.error("[relay] Slack working reaction failed", error);
   },
   );
+
+  const threadContext = await fetchThreadContext({
+    channelId: event.channel,
+    threadTs,
+    excludeTs: event.ts,
+    teamId: ctx.teamId || undefined,
+    channelType: event.channel_type,
+  });
 
   const tracked = await resolveTrackedThread(event.channel, threadTs);
   const prior = tracked?.lastJobId ? await getJob(tracked.lastJobId) : undefined;
@@ -253,8 +264,11 @@ async function handleThreadMessage(
     return { ignored: true, reason: event.subtype ?? "subtype" };
   }
 
-  const bot = await getSlackBotIdentity(ctx.teamId || undefined);
-  if (isSlackBotMessage(event, bot.userId)) {
+  const bot = await getSlackBotIdentity(ctx.teamId || undefined).catch((error) => {
+    console.error("[relay] Slack bot identity lookup failed", error);
+    return null;
+  });
+  if (bot && isSlackBotMessage(event, bot.userId)) {
     return { ignored: true, reason: "bot_message" };
   }
 
@@ -274,14 +288,6 @@ async function handleThreadMessage(
     return { ignored: true, reason: "empty" };
   }
 
-  const threadContext = await fetchThreadContext({
-    channelId: event.channel,
-    threadTs,
-    excludeTs: event.ts,
-    teamId: ctx.teamId || undefined,
-    channelType: event.channel_type,
-  });
-
   const prompt =
     text ||
     `Process the attached file${files.length === 1 ? "" : "s"} and follow any implied request.`;
@@ -291,6 +297,14 @@ async function handleThreadMessage(
     console.error("[relay] Slack working reaction failed", error);
   },
   );
+
+  const threadContext = await fetchThreadContext({
+    channelId: event.channel,
+    threadTs,
+    excludeTs: event.ts,
+    teamId: ctx.teamId || undefined,
+    channelType: event.channel_type,
+  });
 
   try {
     const prior = tracked.lastJobId ? await getJob(tracked.lastJobId) : undefined;

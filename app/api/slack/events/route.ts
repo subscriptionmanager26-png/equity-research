@@ -2,12 +2,13 @@ import { NextResponse } from "next/server";
 
 import { getConfig } from "@/lib/config";
 import { handleSlackEvent } from "@/lib/handle-slack";
-import { markSlackEventProcessed } from "@/lib/jobs";
+import { markSlackEventProcessed, unmarkSlackEventProcessed } from "@/lib/jobs";
 import { deactivateSlackInstall } from "@/lib/slack-install";
 import { verifySlackSignature } from "@/lib/slack";
 import type { SlackInboundEvent } from "@/lib/types";
 
 /** Thin ingress: verify, claim, enqueue — Cursor work runs in /api/jobs/dispatch. */
+export const runtime = "nodejs";
 export const maxDuration = 10;
 
 export async function POST(request: Request) {
@@ -72,9 +73,24 @@ export async function POST(request: Request) {
     console.info(
       `[relay] Slack event ${event.type} channel=${event.channel} channel_type=${event.channel_type ?? "unknown"} user=${event.user ?? "none"}`,
     );
-    await handleSlackEvent(event, { teamId }).catch((error) => {
+    const result = await handleSlackEvent(event, { teamId }).catch((error) => {
       console.error("[relay] Slack webhook event failed", error);
+      return {
+        error: error instanceof Error ? error.message : "Slack webhook failed",
+      };
     });
+    if (result && "error" in result && result.error) {
+      if (payload.event_id) {
+        await unmarkSlackEventProcessed(payload.event_id).catch((error) => {
+          console.error("[relay] Slack event unmark failed", error);
+        });
+      }
+      // Non-200 so Slack retries instead of permanently dropping the message.
+      return NextResponse.json(
+        { ok: false, error: result.error },
+        { status: 500 },
+      );
+    }
   }
 
   return NextResponse.json({ ok: true });

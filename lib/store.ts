@@ -206,6 +206,24 @@ export async function claimSlackInboundMessage(messageKey: string): Promise<bool
   });
 }
 
+/** Drop a claim so Slack retries can ingest after a failed handle. */
+export async function releaseSlackInboundMessage(messageKey: string) {
+  if (kvEnabled()) {
+    try {
+      const redis = await getRedis();
+      await redis.del(`${SLACK_MSG_PREFIX}${messageKey}`);
+      return;
+    } catch (error) {
+      if (!noteRedisError(error)) throw error;
+    }
+  }
+  await updateStore((data) => {
+    data.processedSlackMessages = (data.processedSlackMessages ?? []).filter(
+      (key) => key !== messageKey,
+    );
+  });
+}
+
 /** Cross-instance dedupe for a Telegram chat:message_id before dispatching. */
 export async function claimTelegramInboundMessage(
   chatId: number,

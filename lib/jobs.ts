@@ -16,7 +16,13 @@ import {
   writeJobRecord,
 } from "@/lib/job-store";
 import { noteRedisError } from "@/lib/redis-failover";
-import { claimSlackInboundMessage, getStore, kvEnabled, updateStore } from "@/lib/store";
+import {
+  claimSlackInboundMessage,
+  getStore,
+  kvEnabled,
+  releaseSlackInboundMessage,
+  updateStore,
+} from "@/lib/store";
 import type {
   InboundMessage,
   Job,
@@ -542,12 +548,14 @@ export async function getSlackThread(
   return data.slackThreads?.[slackThreadKey(channelId, threadTs)];
 }
 
+const SLACK_EVENT_PREFIX = "relay:slack-event:";
+
 export async function markSlackEventProcessed(eventId: string): Promise<boolean> {
   if (kvEnabled()) {
     try {
       const { getRedis } = await import("@/lib/store");
       const redis = await getRedis();
-      const ok = await redis.set(`relay:slack-event:${eventId}`, "1", {
+      const ok = await redis.set(`${SLACK_EVENT_PREFIX}${eventId}`, "1", {
         nx: true,
         ex: 60 * 60 * 24 * 7,
       });
@@ -572,6 +580,28 @@ export async function markSlackEventProcessed(eventId: string): Promise<boolean>
   });
 }
 
+/** Allow Slack to retry an event after ingest failed. */
+export async function unmarkSlackEventProcessed(eventId: string) {
+  if (kvEnabled()) {
+    try {
+      const { getRedis } = await import("@/lib/store");
+      const redis = await getRedis();
+      await redis.del(`${SLACK_EVENT_PREFIX}${eventId}`);
+      return;
+    } catch (error) {
+      if (!noteRedisError(error)) throw error;
+      console.error(
+        "[relay] Slack event unmark Redis failed; using Blob contingency",
+      );
+    }
+  }
+  await updateStore((data) => {
+    data.processedSlackEvents = (data.processedSlackEvents ?? []).filter(
+      (id) => id !== eventId,
+    );
+  });
+}
+
 export async function listSlackThreads(): Promise<SlackThreadRef[]> {
   const data = await getStore();
   return Object.values(data.slackThreads ?? {});
@@ -590,6 +620,10 @@ export async function setSlackSearchCursor(ts: string) {
 
 export async function markSlackMessageProcessed(messageKey: string): Promise<boolean> {
   return claimSlackInboundMessage(messageKey);
+}
+
+export async function releaseSlackMessageProcessed(messageKey: string) {
+  return releaseSlackInboundMessage(messageKey);
 }
 
 export async function getSlackPollCursor(channelId: string) {

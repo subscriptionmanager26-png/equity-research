@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { explicitlyMentionsRelay, messageTriggersRelay } from "./slack";
+import {
+  explicitlyMentionsRelay,
+  messageTriggersRelay,
+  slackMessageIsAddressed,
+} from "./slack";
 
 describe("messageTriggersRelay", () => {
   it("wakes on @pocketedge at the start of a user question", () => {
@@ -28,6 +32,27 @@ describe("messageTriggersRelay", () => {
         mentionUserId: "U0BOT",
       }),
       true,
+    );
+  });
+
+  it("treats bot DMs as addressed without an @mention", () => {
+    assert.equal(
+      slackMessageIsAddressed({
+        type: "message",
+        text: "summarize NVDA earnings",
+        channelId: "D0BOTDM",
+        channelType: "im",
+      }),
+      true,
+    );
+    assert.equal(
+      slackMessageIsAddressed({
+        type: "message",
+        text: "summarize NVDA earnings",
+        channelId: "C0CHANNEL",
+        channelType: "channel",
+      }),
+      false,
     );
   });
 
