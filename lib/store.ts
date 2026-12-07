@@ -450,20 +450,10 @@ export function updateStore<T>(
 }
 
 export function getStore(): Promise<StoreData> {
-  return withLock(async () => {
-    if (activeBackend() === "upstash-redis") {
-      try {
-        return await withRedisStoreLock(() => readStore());
-      } catch (error) {
-        if (noteRedisError(error) && blobEnabled()) {
-          console.error("[relay] Redis getStore failed; using Blob store");
-          return readStore();
-        }
-        throw error;
-      }
-    }
-    return readStore();
-  });
+  // No Redis lock: the store is one key written by one SET, so a single GET is
+  // always consistent. Locking tripled the extra commands on every read.
+  // `readStore` handles the Blob fallback.
+  return withLock(() => readStore());
 }
 
 export function storeBackend() {

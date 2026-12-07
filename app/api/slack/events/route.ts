@@ -4,7 +4,7 @@ import { getConfig } from "@/lib/config";
 import { handleSlackEvent } from "@/lib/handle-slack";
 import { markSlackEventProcessed } from "@/lib/jobs";
 import { deactivateSlackInstall } from "@/lib/slack-install";
-import { verifySlackSignature } from "@/lib/slack";
+import { couldAddressRelay, verifySlackSignature } from "@/lib/slack";
 import type { SlackInboundEvent } from "@/lib/types";
 
 /** Thin ingress: verify, claim, enqueue — Cursor work runs in /api/jobs/dispatch. */
@@ -52,6 +52,14 @@ export async function POST(request: Request) {
       console.error("[relay] Slack app_uninstalled cleanup failed", error);
     });
     return NextResponse.json({ ok: true });
+  }
+
+  // Untagged chatter is most of the traffic: drop it before any Redis command.
+  if (payload.event && !couldAddressRelay(payload.event)) {
+    console.info(
+      `[relay] Slack event ignored (${payload.event.channel}): no_mention`,
+    );
+    return NextResponse.json({ ok: true, ignored: true });
   }
 
   if (payload.event) {

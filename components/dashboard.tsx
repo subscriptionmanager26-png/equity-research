@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { AUTOMATION_PROMPT } from "@/lib/automation-prompt";
+import { hasInFlightJobs } from "@/lib/job-activity";
 
 type StatusPayload = {
   cursorConfigured: boolean;
@@ -59,16 +60,6 @@ type StatusPayload = {
   storeBackend?: string;
   redisFailover?: boolean;
 };
-
-function hasInFlightJobs(list: Job[]) {
-  return list.some(
-    (job) =>
-      job.status === "queued" ||
-      job.status === "dispatched" ||
-      job.status === "delivering",
-  );
-}
-
 
 function CopyButton({ value, label }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false);

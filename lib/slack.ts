@@ -204,6 +204,16 @@ export function messageTriggersRelay(
 }
 
 /**
+ * Cheap pre-filter that needs no storage or Slack lookups. Every tag form that
+ * `explicitlyMentionsRelay` accepts contains "@", so a plain `message` without
+ * one can never wake Relay.
+ */
+export function couldAddressRelay(event: { type: string; text?: string }) {
+  if (event.type !== "message") return true;
+  return Boolean(event.text?.includes("@"));
+}
+
+/**
  * Only wake when the user explicitly tags PocketEdge.
  * Slack delivers that as `app_mention`, or as a message containing `<@BOTID>` / `@pocketedge`.
  * DMs and thread replies without a tag are ignored (thread context is still attached when tagged).
