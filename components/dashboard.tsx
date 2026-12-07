@@ -32,6 +32,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AUTOMATION_PROMPT } from "@/lib/automation-prompt";
+import { hasInFlightJobs } from "@/lib/job-activity";
 
 type StatusPayload = {
   cursorConfigured: boolean;
@@ -66,16 +67,6 @@ type StatusPayload = {
   storeBackend?: string;
   redisFailover?: boolean;
 };
-
-function hasInFlightJobs(list: Job[]) {
-  return list.some(
-    (job) =>
-      job.status === "queued" ||
-      job.status === "dispatched" ||
-      job.status === "delivering",
-  );
-}
-
 
 const ACCESS_KEY_STORAGE = "relay.dashboardKey";
 const accessKeyListeners = new Set<() => void>();
