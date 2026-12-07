@@ -20,7 +20,7 @@ describe("classifySlackEvent", () => {
     );
   });
 
-  it("ignores DM thread replies without @pocketedge", () => {
+  it("treats a DM thread reply as a follow-up even without pocketedge", () => {
     assert.equal(
       classifySlackEvent({
         type: "message",
@@ -30,7 +30,7 @@ describe("classifySlackEvent", () => {
         channelId: "D08DM",
         trackedThread: true,
       }),
-      "ignore",
+      "follow_up",
     );
   });
 
@@ -98,6 +98,19 @@ describe("classifySlackEvent", () => {
       }),
       "mention",
     );
+    assert.equal(
+      classifySlackEvent({
+        type: "message",
+        text: "<@U0BS6CUGZLP> analyze nvda",
+        ts: "1.0",
+        channelId: "C0CHANNEL",
+        channelType: "channel",
+        trackedThread: false,
+        mentionUserId: "U0STALE",
+        mentionUserIds: ["U0STALE", "U0BS6CUGZLP"],
+      }),
+      "mention",
+    );
   });
 
   it("starts a new job only for pocketedge outside a tracked thread", () => {
@@ -148,7 +161,7 @@ describe("classifySlackEvent", () => {
     );
   });
 
-  it("ignores untagged DMs", () => {
+  it("treats any Events API bot DM as a trigger without pocketedge", () => {
     assert.equal(
       classifySlackEvent({
         type: "message",
@@ -158,7 +171,7 @@ describe("classifySlackEvent", () => {
         channelType: "im",
         trackedThread: false,
       }),
-      "ignore",
+      "mention",
     );
     assert.equal(
       classifySlackEvent({

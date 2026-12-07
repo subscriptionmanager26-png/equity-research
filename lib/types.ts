@@ -119,6 +119,37 @@ export type StoreData = {
   slackLastPollAt?: string;
   slackPollNextScheduledAt?: string;
   telegramOffset?: number;
+  /** Newest-first ring of Slack ingest decisions (drops included). */
+  slackIngest?: SlackIngestRecord[];
+};
+
+export type SlackIngestIntent = "mention" | "follow_up" | "ignore" | "error";
+
+export type SlackIngestRecord = {
+  at: string;
+  eventType: string;
+  channel: string;
+  channelType?: string;
+  textPreview: string;
+  mentionedIds: string[];
+  resolvedBotId?: string;
+  candidateIds: string[];
+  intent: SlackIngestIntent;
+  reason?: string;
+  jobId?: string;
+};
+
+export type SlackIngestSummary = {
+  sampleSize: number;
+  uniqueResolvedBotIds: string[];
+  uniqueResolvedCount: number;
+  resolvedBotIdChanges: number;
+  uniqueMentionedIds: string[];
+  uniqueCandidateIds: string[];
+  ignoredCount: number;
+  capturedCount: number;
+  byReason: Record<string, number>;
+  currentResolvedBotId: string | null;
 };
 
 export type InboundMessage = {
@@ -154,6 +185,8 @@ export type SlackInboundEvent = {
   bot_id?: string;
   subtype?: string;
   metadata?: { event_type?: string };
+  /** Slack Block Kit payload — user mentions often live here, not in `text`. */
+  blocks?: unknown;
   files?: {
     id: string;
     name?: string;

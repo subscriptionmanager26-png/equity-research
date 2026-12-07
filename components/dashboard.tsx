@@ -12,7 +12,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
-import type { Job } from "@/lib/types";
+import type { Job, SlackIngestRecord, SlackIngestSummary } from "@/lib/types";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -47,7 +47,15 @@ type StatusPayload = {
   replyUrl: string;
   slackEventsPath: string;
   bot: { username?: string; name?: string } | null;
-  slackBot: { name?: string; userId?: string } | null;
+  slackBot: { name?: string; userId?: string; checkedAt?: string } | null;
+  slackInstalls?: {
+    teamId: string;
+    teamName?: string;
+    installedAt: string;
+    botUserId?: string;
+  }[];
+  slackIngest?: SlackIngestRecord[];
+  slackIngestSummary?: SlackIngestSummary;
   chats: {
     chatId: number;
     username?: string;
@@ -373,7 +381,30 @@ export function Dashboard() {
               : "Configure Telegram and/or Slack so Relay can deliver answers."
           }
         />
+        <StatusCard
+          title="Slack bot ID"
+          ok={Boolean(status?.slackBot?.userId)}
+          warn={Boolean(
+            status?.slackIngestSummary &&
+              status.slackIngestSummary.resolvedBotIdChanges > 0,
+          )}
+          detail={
+            status?.slackBot?.userId
+              ? `${status.slackBot.userId}${
+                  status.slackIngestSummary
+                    ? ` · ${status.slackIngestSummary.resolvedBotIdChanges} change${
+                        status.slackIngestSummary.resolvedBotIdChanges === 1
+                          ? ""
+                          : "s"
+                      } in last ${status.slackIngestSummary.sampleSize} ingest rows`
+                    : ""
+                }`
+              : "No cached Slack bot user id yet. A tagged message or auth.test will fill this."
+          }
+        />
       </section>
+
+      <SlackIngestCard status={status} />
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
         <div className="flex flex-col gap-6">
@@ -606,6 +637,140 @@ export function Dashboard() {
         </Card>
       </div>
     </div>
+  );
+}
+
+function SlackIngestCard({ status }: { status: StatusPayload | null }) {
+  const summary = status?.slackIngestSummary;
+  const rows = (status?.slackIngest ?? []).slice(0, 25);
+  const installIds = [
+    ...new Set(
+      (status?.slackInstalls ?? [])
+        .map((install) => install.botUserId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+
+  return (
+    <Card className="border-white/5 bg-zinc-950/60 ring-white/10">
+      <CardHeader>
+        <CardTitle>Slack ingest</CardTitle>
+        <CardDescription>
+          Last 100 Events/poll decisions, including messages Relay dropped.
+          Traffic jobs never stored the bot user id, so this log is how you see
+          why a tagged message did not queue.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-white/8 bg-black/30 px-3 py-2">
+            <p className="text-[11px] uppercase tracking-wide text-zinc-500">
+              Bot ID changes
+            </p>
+            <p className="mt-1 font-mono text-sm text-zinc-100">
+              {summary ? summary.resolvedBotIdChanges : "—"}
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">
+              {summary
+                ? `${summary.uniqueResolvedCount} unique resolved id${
+                    summary.uniqueResolvedCount === 1 ? "" : "s"
+                  }`
+                : "Waiting for ingest rows after deploy"}
+            </p>
+          </div>
+          <div className="rounded-xl border border-white/8 bg-black/30 px-3 py-2">
+            <p className="text-[11px] uppercase tracking-wide text-zinc-500">
+              Cached / install
+            </p>
+            <p className="mt-1 font-mono text-sm text-zinc-100">
+              {status?.slackBot?.userId ?? "none"}
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">
+              {installIds.length
+                ? `OAuth install ${installIds.join(", ")}`
+                : "No OAuth install bot id"}
+            </p>
+          </div>
+          <div className="rounded-xl border border-white/8 bg-black/30 px-3 py-2">
+            <p className="text-[11px] uppercase tracking-wide text-zinc-500">
+              Captured / dropped
+            </p>
+            <p className="mt-1 font-mono text-sm text-zinc-100">
+              {summary
+                ? `${summary.capturedCount} / ${summary.ignoredCount}`
+                : "—"}
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">
+              {summary?.byReason.not_pocketedge
+                ? `${summary.byReason.not_pocketedge} classified not_pocketedge`
+                : "Ignored rows include signature failures and untagged chatter"}
+            </p>
+          </div>
+        </div>
+        {!status ? (
+          <p className="text-sm text-zinc-500">Loading ingest log…</p>
+        ) : rows.length === 0 ? (
+          <p className="text-sm text-zinc-500">
+            Empty until a Slack event hits this deployment. Tagged drops show
+            as not_pocketedge with the Slack user-id mention that was actually
+            sent.
+          </p>
+        ) : (
+          <ol className="flex flex-col gap-2">
+            {rows.map((row, index) => (
+              <SlackIngestRow key={`${row.at}-${row.channel}-${index}`} row={row} />
+            ))}
+          </ol>
+        )}
+        {summary && summary.sampleSize > rows.length ? (
+          <p className="text-xs text-zinc-500">
+            Showing {rows.length} of {summary.sampleSize} logged decisions.
+          </p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function SlackIngestRow({ row }: { row: SlackIngestRecord }) {
+  const dropped = row.intent === "ignore" || row.intent === "error";
+  const mismatch =
+    row.mentionedIds.length > 0 &&
+    Boolean(row.resolvedBotId) &&
+    !row.mentionedIds.includes(row.resolvedBotId ?? "");
+  return (
+    <li
+      className={`rounded-lg border px-3 py-2 ${
+        dropped
+          ? "border-amber-400/20 bg-amber-400/5"
+          : "border-white/8 bg-black/30"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={dropped ? "outline" : "secondary"}>
+            {row.reason ?? row.intent}
+          </Badge>
+          <span className="font-mono text-[11px] text-zinc-500">
+            {row.eventType}
+            {row.channel ? ` · ${row.channel}` : ""}
+          </span>
+        </div>
+        <span className="text-xs text-zinc-500">{formatTime(row.at)}</span>
+      </div>
+      {row.textPreview ? (
+        <p className="mt-1 text-sm text-zinc-300">{row.textPreview}</p>
+      ) : null}
+      <p className="mt-1 font-mono text-[11px] leading-5 text-zinc-500">
+        tagged {row.mentionedIds.join(", ") || "none"}
+        {" · "}
+        resolved {row.resolvedBotId ?? "none"}
+        {row.candidateIds.length
+          ? ` · candidates ${row.candidateIds.join(", ")}`
+          : ""}
+        {mismatch ? " · tagged id not in resolved bot" : ""}
+      </p>
+    </li>
   );
 }
 

@@ -4,6 +4,7 @@ import {
   getJob,
   getSlackThread,
   markSlackMessageProcessed,
+  releaseSlackMessageProcessed,
   rememberSlackThread,
 } from "@/lib/jobs";
 import { slackInboundDedupeKey } from "@/lib/slack-dedupe";
@@ -13,6 +14,8 @@ import {
   fetchThreadContext,
   getSlackBotIdentity,
   isSlackBotMessage,
+  mentionedSlackUserIds,
+  slackEventPlainText,
   slackMessageIsAddressed,
   ackSlackWorking,
   sendSlackMessage,
@@ -20,6 +23,10 @@ import {
   stripSlackMentions,
   type SlackTeamContext,
 } from "@/lib/slack";
+import {
+  ingestIntentFromResult,
+  recordSlackIngest,
+} from "@/lib/slack-ingest";
 import { getSlackInstall } from "@/lib/slack-install";
 import type { SlackInboundEvent } from "@/lib/types";
 
@@ -55,18 +62,20 @@ export function classifySlackEvent(input: {
   trackedThread: boolean;
   relayOutbound?: boolean;
   mentionUserId?: string;
+  mentionUserIds?: string[];
 }) {
   if (input.relayOutbound) return "ignore" as const;
   if (input.type !== "app_mention" && input.type !== "message") {
     return "ignore" as const;
   }
-  // Hard rule: only @pocketedge / app_mention. Untagged thread chatter is ignored.
+  // Channels require @pocketedge / app_mention. DMs to the bot are always addressed.
   const addressed = slackMessageIsAddressed({
     type: input.type,
     text: input.text,
     channelId: input.channelId,
     channelType: input.channelType,
     mentionUserId: input.mentionUserId,
+    mentionUserIds: input.mentionUserIds,
   });
   if (!addressed) return "ignore" as const;
   if (isSlackThreadReply(input) && input.trackedThread) {
@@ -85,21 +94,72 @@ async function resolveSlackTeamContext(
   options?: SlackTeamContext,
 ): Promise<Required<Pick<SlackTeamContext, "teamId">> & SlackTeamContext> {
   const teamId = options?.teamId ?? event.team ?? "";
-  let mentionUserId = options?.mentionUserId;
-  if (teamId && !mentionUserId) {
+  const text = slackEventPlainText(event);
+  const mentioned = mentionedSlackUserIds(text);
+  const mentionUserIds: string[] = [];
+  const push = (id?: string) => {
+    if (id && !mentionUserIds.includes(id)) mentionUserIds.push(id);
+  };
+  push(options?.mentionUserId);
+  push(getConfig().slackMentionUserId);
+
+  // Env bot token is the Events API actor. Prefer it over a stale OAuth install
+  // whose botUserId no longer matches <@U…> after Slack strips @pocketedge.
+  const envBot = await getSlackBotIdentity(undefined, {
+    mentionedUserIds: mentioned,
+  }).catch((error) => {
+    console.error("[relay] Slack env bot identity lookup failed", error);
+    return null;
+  });
+  push(envBot?.userId);
+
+  if (teamId) {
     try {
       const install = await getSlackInstall(teamId);
-      mentionUserId = install?.botUserId;
+      push(install?.botUserId);
     } catch (error) {
-      // OAuth install lookup is optional when SLACK_BOT_TOKEN is set.
       console.error("[relay] Slack install lookup failed", error);
     }
   }
-  if (!mentionUserId) {
-    const bot = await getSlackBotIdentity(teamId || undefined).catch(() => null);
-    mentionUserId = bot?.userId;
-  }
-  return { teamId, mentionUserId };
+
+  const matched = mentionUserIds.find((id) => mentioned.includes(id));
+  return {
+    teamId,
+    mentionUserId: matched ?? mentionUserIds[0],
+    mentionUserIds,
+  };
+}
+
+type SlackHandleResult = {
+  ignored?: boolean;
+  reason?: string;
+  jobId?: string;
+  error?: string;
+  followUp?: boolean;
+};
+
+async function noteSlackIngest(
+  event: SlackInboundEvent,
+  ctx: SlackTeamContext,
+  result: SlackHandleResult,
+  classified?: string,
+) {
+  const text = slackEventPlainText(event);
+  await recordSlackIngest({
+    at: new Date().toISOString(),
+    eventType: event.type,
+    channel: event.channel ?? "",
+    channelType: event.channel_type,
+    textPreview: text.slice(0, 120),
+    mentionedIds: mentionedSlackUserIds(text),
+    resolvedBotId: ctx.mentionUserId,
+    candidateIds: ctx.mentionUserIds ?? [],
+    intent: ingestIntentFromResult(result, classified),
+    reason: result.reason ?? result.error,
+    jobId: result.jobId,
+  }).catch((error) => {
+    console.error("[relay] Slack ingest log failed", error);
+  });
 }
 
 export async function handleSlackEvent(
@@ -107,14 +167,23 @@ export async function handleSlackEvent(
   options?: SlackTeamContext,
 ) {
   const ctx = await resolveSlackTeamContext(event, options);
+  const finish = async (
+    result: SlackHandleResult,
+    classified?: string,
+    loggedEvent: SlackInboundEvent = event,
+  ) => {
+    await noteSlackIngest(loggedEvent, ctx, result, classified);
+    return result;
+  };
+
   if (event.type !== "app_mention" && event.type !== "message") {
-    return { ignored: true, reason: event.type };
+    return finish({ ignored: true, reason: event.type });
   }
   if (shouldIgnoreSlackSubtype(event.subtype)) {
-    return { ignored: true, reason: event.subtype ?? "subtype" };
+    return finish({ ignored: true, reason: event.subtype ?? "subtype" });
   }
   if (isRelaySlackOutbound(event)) {
-    return { ignored: true, reason: "relay_outbound" };
+    return finish({ ignored: true, reason: "relay_outbound" });
   }
   const teamId = ctx.teamId || event.team || "";
 
@@ -125,7 +194,7 @@ export async function handleSlackEvent(
     : undefined;
   const intent = classifySlackEvent({
     type: enriched.type,
-    text: enriched.text,
+    text: slackEventPlainText(enriched),
     ts: enriched.ts,
     thread_ts: enriched.thread_ts,
     channelId: enriched.channel,
@@ -133,13 +202,18 @@ export async function handleSlackEvent(
     trackedThread: Boolean(tracked),
     relayOutbound: false,
     mentionUserId: ctx.mentionUserId,
+    mentionUserIds: ctx.mentionUserIds,
   });
 
   if (intent === "ignore") {
     console.info(
       `[relay] Slack event ignored (${enriched.channel}${enriched.channel_type ? `:${enriched.channel_type}` : ""}): not_pocketedge — ${(enriched.text ?? "").slice(0, 80)}`,
     );
-    return { ignored: true, reason: "not_pocketedge" };
+    return finish(
+      { ignored: true, reason: "not_pocketedge" },
+      intent,
+      enriched,
+    );
   }
 
   // Claim only after we intend to act. Otherwise a channel `message` event that
@@ -151,21 +225,34 @@ export async function handleSlackEvent(
     teamId || undefined,
   );
   if (!(await markSlackMessageProcessed(dedupeKey))) {
-    return { ignored: true, reason: "duplicate_message" };
+    return finish(
+      { ignored: true, reason: "duplicate_message" },
+      intent,
+      enriched,
+    );
   }
 
-  if (intent === "follow_up") {
-    return handleThreadMessage(enriched, ctx);
+  const result =
+    intent === "follow_up"
+      ? await handleThreadMessage(enriched, ctx)
+      : await handleMention(enriched, ctx);
+  if (result && "error" in result && result.error) {
+    await releaseSlackMessageProcessed(dedupeKey).catch((error) => {
+      console.error("[relay] Slack message claim release failed", error);
+    });
   }
-  return handleMention(enriched, ctx);
+  return finish(result, intent, enriched);
 }
 
 async function handleMention(
   event: SlackInboundEvent,
   ctx: SlackTeamContext & { teamId: string },
 ) {
-  const bot = await getSlackBotIdentity(ctx.teamId || undefined);
-  if (isSlackBotMessage(event, bot.userId)) {
+  const bot = await getSlackBotIdentity(ctx.teamId || undefined).catch((error) => {
+    console.error("[relay] Slack bot identity lookup failed", error);
+    return null;
+  });
+  if (bot && isSlackBotMessage(event, bot.userId)) {
     return { ignored: true, reason: "bot_message" };
   }
 
@@ -177,13 +264,6 @@ async function handleMention(
       "[relay] Slack attachment will be inlined for Cursor (no PUBLIC_URL set)",
     );
   }
-  const threadContext = await fetchThreadContext({
-    channelId: event.channel,
-    threadTs,
-    excludeTs: event.ts,
-    teamId: ctx.teamId || undefined,
-    channelType: event.channel_type,
-  });
 
   if (!text && files.length === 0) {
     await sendSlackMessage({
@@ -209,6 +289,14 @@ async function handleMention(
     console.error("[relay] Slack working reaction failed", error);
   },
   );
+
+  const threadContext = await fetchThreadContext({
+    channelId: event.channel,
+    threadTs,
+    excludeTs: event.ts,
+    teamId: ctx.teamId || undefined,
+    channelType: event.channel_type,
+  });
 
   const tracked = await resolveTrackedThread(event.channel, threadTs);
   const prior = tracked?.lastJobId ? await getJob(tracked.lastJobId) : undefined;
@@ -253,8 +341,11 @@ async function handleThreadMessage(
     return { ignored: true, reason: event.subtype ?? "subtype" };
   }
 
-  const bot = await getSlackBotIdentity(ctx.teamId || undefined);
-  if (isSlackBotMessage(event, bot.userId)) {
+  const bot = await getSlackBotIdentity(ctx.teamId || undefined).catch((error) => {
+    console.error("[relay] Slack bot identity lookup failed", error);
+    return null;
+  });
+  if (bot && isSlackBotMessage(event, bot.userId)) {
     return { ignored: true, reason: "bot_message" };
   }
 
@@ -274,14 +365,6 @@ async function handleThreadMessage(
     return { ignored: true, reason: "empty" };
   }
 
-  const threadContext = await fetchThreadContext({
-    channelId: event.channel,
-    threadTs,
-    excludeTs: event.ts,
-    teamId: ctx.teamId || undefined,
-    channelType: event.channel_type,
-  });
-
   const prompt =
     text ||
     `Process the attached file${files.length === 1 ? "" : "s"} and follow any implied request.`;
@@ -291,6 +374,14 @@ async function handleThreadMessage(
     console.error("[relay] Slack working reaction failed", error);
   },
   );
+
+  const threadContext = await fetchThreadContext({
+    channelId: event.channel,
+    threadTs,
+    excludeTs: event.ts,
+    teamId: ctx.teamId || undefined,
+    channelType: event.channel_type,
+  });
 
   try {
     const prior = tracked.lastJobId ? await getJob(tracked.lastJobId) : undefined;

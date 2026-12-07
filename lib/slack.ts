@@ -18,6 +18,7 @@ const teamReadClients = new Map<string, WebClient>();
 export type SlackTeamContext = {
   teamId?: string;
   mentionUserId?: string;
+  mentionUserIds?: string[];
 };
 
 async function resolveSlackReplyClient(teamId?: string) {
@@ -164,22 +165,78 @@ export function isSlackPublicChannel(input: {
   return Boolean(input.channelId);
 }
 
+/** Bot 1:1 or group DM — Events API `message.im` / `message.mpim`, or channel id `D…`. */
+export function isSlackDirectMessage(input: {
+  channelId?: string;
+  channelType?: string;
+}) {
+  if (input.channelType === "im" || input.channelType === "mpim") return true;
+  return Boolean(input.channelId?.startsWith("D"));
+}
+
+/** Slack user IDs mentioned as `<@U…>` in mrkdwn. */
+export function mentionedSlackUserIds(text: string) {
+  const ids: string[] = [];
+  const re = /<@([A-Z0-9]+)(?:\|[^>]*)?>/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text ?? ""))) {
+    if (!ids.includes(match[1])) ids.push(match[1]);
+  }
+  return ids;
+}
+
+function uniqueIds(ids: Array<string | undefined>) {
+  const out: string[] = [];
+  for (const id of ids) {
+    if (id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/** Flatten event.text + Block Kit user mentions so `<@U…>` matching still works. */
+export function slackEventPlainText(event: {
+  text?: string;
+  blocks?: unknown;
+}) {
+  const chunks: string[] = [];
+  if (event.text) chunks.push(event.text);
+  const visit = (node: unknown) => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      node.forEach(visit);
+      return;
+    }
+    if (typeof node !== "object") return;
+    const rec = node as Record<string, unknown>;
+    if (typeof rec.user_id === "string") chunks.push(`<@${rec.user_id}>`);
+    if (typeof rec.text === "string") chunks.push(rec.text);
+    if (Array.isArray(rec.elements)) rec.elements.forEach(visit);
+    if (Array.isArray(rec.blocks)) rec.blocks.forEach(visit);
+  };
+  visit(event.blocks);
+  return chunks.join(" ");
+}
+
 /** Bot @mention or @trigger-word — required for shared channels. */
 export function explicitlyMentionsRelay(
   text: string,
-  options?: { mentionUserId?: string },
+  options?: { mentionUserId?: string; mentionUserIds?: string[] },
 ) {
   const cfg = getConfig();
   const body = text ?? "";
-  const mentionUserId = options?.mentionUserId ?? cfg.slackMentionUserId;
-  if (mentionUserId && body.includes(`<@${mentionUserId}>`)) {
+  const ids = uniqueIds([
+    ...(options?.mentionUserIds ?? []),
+    options?.mentionUserId,
+    cfg.slackMentionUserId,
+  ]);
+  if (ids.some((id) => body.includes(`<@${id}>`))) {
     return true;
   }
-  if (/<@[A-Z0-9]+\|[^>]*pocketedge[^>]*>/i.test(body)) {
+  const word = cfg.slackTriggerWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`<@[A-Z0-9]+\\|[^>]*${word}[^>]*>`, "i").test(body)) {
     return true;
   }
   const stripped = stripSlackMentions(body);
-  const word = cfg.slackTriggerWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const head = stripped.slice(0, 80);
   return new RegExp(`^[^\\n]{0,40}@${word}\\b`, "i").test(head);
 }
@@ -204,9 +261,8 @@ export function messageTriggersRelay(
 }
 
 /**
- * Only wake when the user explicitly tags PocketEdge.
- * Slack delivers that as `app_mention`, or as a message containing `<@BOTID>` / `@pocketedge`.
- * DMs and thread replies without a tag are ignored (thread context is still attached when tagged).
+ * Wake on app_mention, an explicit @pocketedge / <@bot> tag, or any DM to the bot.
+ * Shared channels still require a tag so group chatter is not treated as a question.
  */
 export function slackMessageIsAddressed(input: {
   type: string;
@@ -214,16 +270,20 @@ export function slackMessageIsAddressed(input: {
   channelId?: string;
   channelType?: string;
   mentionUserId?: string;
+  mentionUserIds?: string[];
 }) {
   if (input.type === "app_mention") return true;
+  if (isSlackDirectMessage(input)) return true;
   return explicitlyMentionsRelay(input.text ?? "", {
     mentionUserId: input.mentionUserId,
+    mentionUserIds: input.mentionUserIds,
   });
 }
 
 async function loadSlackIdentity(
   client: WebClient,
   cacheKey: "slackBot" | "slackHuman",
+  options?: { mentionedUserIds?: string[] },
 ) {
   const store = await (await import("@/lib/store")).getStore();
   const cached = store[cacheKey];
@@ -232,8 +292,12 @@ async function loadSlackIdentity(
     cacheKey === "slackBot" && cfg.slackMentionUserId
       ? cfg.slackMentionUserId
       : undefined;
+  const mentioned = options?.mentionedUserIds ?? [];
+  const cacheMatchesMessage =
+    !mentioned.length || (cached?.userId ? mentioned.includes(cached.userId) : false);
   if (
     cached?.userId &&
+    cacheMatchesMessage &&
     (!expectedBotId || cached.userId === expectedBotId)
   ) {
     return cached;
@@ -257,10 +321,17 @@ async function loadSlackIdentity(
 }
 
 /** Relay's outbound Slack identity (bot when SLACK_BOT_TOKEN is set). */
-export async function getSlackBotIdentity(teamId?: string) {
+export async function getSlackBotIdentity(
+  teamId?: string,
+  options?: { mentionedUserIds?: string[] },
+) {
   if (teamId) {
     const install = await getSlackInstall(teamId);
-    if (install) {
+    const mentioned = options?.mentionedUserIds ?? [];
+    if (
+      install?.botUserId &&
+      (!mentioned.length || mentioned.includes(install.botUserId))
+    ) {
       return {
         id: install.botUserId,
         userId: install.botUserId,
@@ -270,7 +341,7 @@ export async function getSlackBotIdentity(teamId?: string) {
       };
     }
   }
-  return loadSlackIdentity(getSlackReplyClient(), "slackBot");
+  return loadSlackIdentity(getSlackReplyClient(), "slackBot", options);
 }
 
 /** Human workspace user for poll ownership checks (user token). */
@@ -385,30 +456,36 @@ export async function fetchThreadContext(input: {
   teamId?: string;
   channelType?: string;
 }) {
-  const result = await (
-    await resolveSlackReadClient(input.teamId, input.channelType)
-  ).conversations.replies({
-    channel: input.channelId,
-    ts: input.threadTs,
-    limit: input.limit ?? 50,
-  });
-  if (!result.ok || !result.messages?.length) return "";
+  try {
+    const result = await (
+      await resolveSlackReadClient(input.teamId, input.channelType)
+    ).conversations.replies({
+      channel: input.channelId,
+      ts: input.threadTs,
+      limit: input.limit ?? 50,
+    });
+    if (!result.ok || !result.messages?.length) return "";
 
-  const bot = await getSlackBotIdentity(input.teamId);
-  const lines: string[] = [];
-  for (const message of result.messages) {
-    if (message.ts === input.excludeTs) continue;
-    const text = stripSlackMentions(message.text ?? "").trim();
-    if (!text) continue;
-    const speaker =
-      message.user === bot.userId
-        ? relayActorLabel()
-        : message.user
-          ? `User ${message.user}`
-          : "Someone";
-    lines.push(`${speaker}: ${text}`);
+    const bot = await getSlackBotIdentity(input.teamId).catch(() => null);
+    const lines: string[] = [];
+    for (const message of result.messages) {
+      if (message.ts === input.excludeTs) continue;
+      const text = stripSlackMentions(message.text ?? "").trim();
+      if (!text) continue;
+      const speaker =
+        bot && message.user === bot.userId
+          ? relayActorLabel()
+          : message.user
+            ? `User ${message.user}`
+            : "Someone";
+      lines.push(`${speaker}: ${text}`);
+    }
+    return lines.join("\n");
+  } catch (error) {
+    // History lookup must not drop the inbound job (missing scope, not_in_channel, decrypt).
+    console.error("[relay] Slack thread context fetch failed", error);
+    return "";
   }
-  return lines.join("\n");
 }
 
 export async function sendSlackMessage(input: {

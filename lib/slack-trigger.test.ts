@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { explicitlyMentionsRelay, messageTriggersRelay } from "./slack";
+import {
+  explicitlyMentionsRelay,
+  mentionedSlackUserIds,
+  messageTriggersRelay,
+  slackEventPlainText,
+  slackMessageIsAddressed,
+} from "./slack";
 
 describe("messageTriggersRelay", () => {
   it("wakes on @pocketedge at the start of a user question", () => {
@@ -28,6 +34,60 @@ describe("messageTriggersRelay", () => {
         mentionUserId: "U0BOT",
       }),
       true,
+    );
+  });
+
+  it("matches a Slack-converted @pocketedge mention against any candidate bot id", () => {
+    assert.equal(
+      explicitlyMentionsRelay("<@U0BS6CUGZLP> analyze nvda", {
+        mentionUserId: "U0STALE",
+        mentionUserIds: ["U0STALE", "U0BS6CUGZLP"],
+      }),
+      true,
+    );
+    assert.deepEqual(mentionedSlackUserIds("<@U0BS6CUGZLP> analyze nvda"), [
+      "U0BS6CUGZLP",
+    ]);
+    assert.equal(
+      slackEventPlainText({
+        text: "analyze nvda",
+        blocks: [
+          {
+            type: "rich_text",
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "user", user_id: "U0BS6CUGZLP" },
+                  { type: "text", text: " analyze nvda" },
+                ],
+              },
+            ],
+          },
+        ],
+      }).includes("<@U0BS6CUGZLP>"),
+      true,
+    );
+  });
+
+  it("treats bot DMs as addressed without an @mention", () => {
+    assert.equal(
+      slackMessageIsAddressed({
+        type: "message",
+        text: "summarize NVDA earnings",
+        channelId: "D0BOTDM",
+        channelType: "im",
+      }),
+      true,
+    );
+    assert.equal(
+      slackMessageIsAddressed({
+        type: "message",
+        text: "summarize NVDA earnings",
+        channelId: "C0CHANNEL",
+        channelType: "channel",
+      }),
+      false,
     );
   });
 

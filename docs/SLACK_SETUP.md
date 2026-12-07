@@ -22,13 +22,13 @@ Slack pushes messages to Relay in ~1–2 seconds via the **Events API**. No back
 
 Invite the bot (`/invite @newsagent`) to channels where `@pocketedge` should work.
 
-Say `@pocketedge …` in any channel the bot is in. In **channels**, only messages that mention `@pocketedge` start a job or a follow-up. In **DMs**, a thread reply continues the agent without the mention.
+Say `@pocketedge …` in any channel the bot is in. In **channels**, only messages that mention `@pocketedge` start a job or a follow-up. Direct messages to the bot are captured without the tag, and a DM thread reply continues the agent without mentioning again.
 
 Telegram and Slack stay separate. A Slack question is answered in that Slack thread only.
 
 ### Manual catch-up after downtime
 
-If Relay was down when Slack sent an event, that message is lost unless the user mentions again. For rare recovery, run a **manual** scan (costs Active CPU — use sparingly):
+Production also runs a **5-minute QStash catch-up** (`/api/slack/poll`) so a tagged `@pocketedge` is not lost if Slack Events is delayed. For an immediate scan:
 
 ```bash
 curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
@@ -146,7 +146,7 @@ Telegram and Slack stay fully separate — answers never cross platforms.
 
 **Yes — DMs work** with the bot token on Vercel (`message.im` event) or with the user token locally.
 
-- Someone DMs the bot: `@pocketedge summarize this` → Relay triggers and replies in that DM
+- Someone DMs the bot (`summarize this` is enough) → Relay triggers and replies in that DM
 - Thread replies in a DM continue the agent without `@pocketedge`. In a channel, mention `@pocketedge` again.
 
 Make sure the bot has `im:history` (and related scopes). For local user-token mode, include `im:history`, `im:read`, and `search:read`.

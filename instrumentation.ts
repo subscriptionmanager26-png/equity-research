@@ -12,9 +12,11 @@ export async function register() {
     console.info(
       "[relay] Vercel mode: Telegram webhook + Cursor status webhook + Slack Events API",
     );
-    const { disableSlackPollSchedule } = await import("./lib/slack-poll-scheduler");
-    await disableSlackPollSchedule().catch((error) => {
-      console.error("[relay] Slack poll schedule cleanup failed", error);
+    const { ensureSlackPollCatchupSchedule } = await import(
+      "./lib/slack-poll-scheduler"
+    );
+    await ensureSlackPollCatchupSchedule().catch((error) => {
+      console.error("[relay] Slack poll catch-up schedule failed", error);
     });
     return;
   }

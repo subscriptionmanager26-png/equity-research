@@ -200,16 +200,6 @@ async function pollSearchTriggers(
     for (const match of ordered) {
       if (!match.ts || !match.user || !match.channel?.id) continue;
       if (!slackTsInLookback(match.ts)) continue;
-      const text = match.text ?? "";
-      if (
-        !slackMessageIsAddressed({
-          type: "message",
-          text,
-          channelId: match.channel.id,
-        })
-      ) {
-        continue;
-      }
       const threadTs = slackThreadTsFromSearchMatch({
         ts: match.ts,
         thread_ts:
@@ -224,7 +214,9 @@ async function pollSearchTriggers(
 
       await processMessage(
         {
-          type: threadTs ? "message" : "app_mention",
+          // Search already matched pocketedge / <@bot>; keep that as a mention
+          // even when Slack stored the text as bare <@U…> without a label.
+          type: "app_mention",
           user: match.user,
           text: match.text,
           ts: match.ts,
@@ -250,7 +242,7 @@ async function pollSearchTriggers(
   }
 }
 
-/** Only threads Relay already started — still requires @pocketedge on each reply. */
+/** Only threads Relay already started. Channel replies still need @pocketedge; DMs do not. */
 async function pollTrackedThreads(
   actorUserId: string,
   jobIds: string[],
@@ -394,6 +386,8 @@ async function pollChannel(
         type: event.type,
         text: message.text ?? "",
         channelId,
+        mentionUserId:
+          getConfig().slackMentionUserId || (await getStore()).slackBot?.userId,
       })
     ) {
       event.type = "app_mention";
@@ -414,6 +408,8 @@ async function processMessage(
 ) {
   const store = await getStore();
   const teamId = event.team ?? store.slackBot?.teamId;
+  const mentionUserId =
+    getConfig().slackMentionUserId || store.slackBot?.userId;
   const messageKey = slackInboundDedupeKey(event.channel, event.ts, teamId);
   if (ctx?.processed.has(messageKey)) return;
 
@@ -426,8 +422,9 @@ async function processMessage(
     text: event.text ?? "",
     channelId: event.channel,
     channelType: event.channel_type,
+    mentionUserId,
   });
-  // Same rule as Events API: ignore unless @pocketedge is tagged.
+  // Channels still need a tag; DMs and app_mention / search hits are addressed.
   if (!addressed) return;
   if (!ownMessage && isSlackBotMessage(event, actorUserId)) return;
   if (await isSlackInboundMessageProcessed(messageKey)) return;

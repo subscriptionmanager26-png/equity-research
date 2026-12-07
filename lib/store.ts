@@ -20,6 +20,7 @@ const emptyStore = (): StoreData => ({
   processedSlackEvents: [],
   slackPollCursors: {},
   processedSlackMessages: [],
+  slackIngest: [],
 });
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -162,6 +163,7 @@ function normalizeStore(parsed: StoreData): StoreData {
     slackLastPollAt: parsed.slackLastPollAt,
     slackPollNextScheduledAt: parsed.slackPollNextScheduledAt,
     telegramOffset: parsed.telegramOffset,
+    slackIngest: parsed.slackIngest ?? [],
   };
 }
 
@@ -203,6 +205,24 @@ export async function claimSlackInboundMessage(messageKey: string): Promise<bool
     data.processedSlackMessages.unshift(messageKey);
     data.processedSlackMessages = data.processedSlackMessages.slice(0, 2000);
     return true;
+  });
+}
+
+/** Drop a claim so Slack retries can ingest after a failed handle. */
+export async function releaseSlackInboundMessage(messageKey: string) {
+  if (kvEnabled()) {
+    try {
+      const redis = await getRedis();
+      await redis.del(`${SLACK_MSG_PREFIX}${messageKey}`);
+      return;
+    } catch (error) {
+      if (!noteRedisError(error)) throw error;
+    }
+  }
+  await updateStore((data) => {
+    data.processedSlackMessages = (data.processedSlackMessages ?? []).filter(
+      (key) => key !== messageKey,
+    );
   });
 }
 

@@ -5,18 +5,27 @@ import type { SlackWorkspaceInstall } from "@/lib/types";
 const INSTALL_PREFIX = "relay:slack:install:";
 const INSTALL_INDEX = "relay:slack:installs";
 
-function encryptionKey() {
-  const secret =
-    process.env.SLACK_CLIENT_SECRET?.trim() ||
-    process.env.CRON_SECRET?.trim() ||
-    "";
-  if (!secret) {
-    throw new Error("Set SLACK_CLIENT_SECRET or CRON_SECRET for install encryption");
-  }
+function installSecrets(): string[] {
+  const secrets = [
+    process.env.SLACK_CLIENT_SECRET?.trim(),
+    process.env.CRON_SECRET?.trim(),
+  ].filter((value): value is string => Boolean(value));
+  return [...new Set(secrets)];
+}
+
+function encryptionKeyFor(secret: string) {
   return crypto.createHash("sha256").update(`${secret}:slack-install`).digest();
 }
 
-function encryptToken(token: string) {
+function encryptionKey() {
+  const secret = installSecrets()[0];
+  if (!secret) {
+    throw new Error("Set SLACK_CLIENT_SECRET or CRON_SECRET for install encryption");
+  }
+  return encryptionKeyFor(secret);
+}
+
+export function encryptSlackInstallToken(token: string) {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", encryptionKey(), iv);
   const encrypted = Buffer.concat([
@@ -27,16 +36,39 @@ function encryptToken(token: string) {
   return Buffer.concat([iv, tag, encrypted]).toString("base64url");
 }
 
-function decryptToken(payload: string) {
+function decryptWithSecret(payload: string, secret: string) {
   const raw = Buffer.from(payload, "base64url");
   const iv = raw.subarray(0, 12);
   const tag = raw.subarray(12, 28);
   const encrypted = raw.subarray(28);
-  const decipher = crypto.createDecipheriv("aes-256-gcm", encryptionKey(), iv);
+  const decipher = crypto.createDecipheriv(
+    "aes-256-gcm",
+    encryptionKeyFor(secret),
+    iv,
+  );
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString(
     "utf8",
   );
+}
+
+/** Prefer SLACK_CLIENT_SECRET, then CRON_SECRET — tokens may have been encrypted with either. */
+export function decryptSlackInstallToken(payload: string): string {
+  const secrets = installSecrets();
+  if (!secrets.length) {
+    throw new Error("Set SLACK_CLIENT_SECRET or CRON_SECRET for install encryption");
+  }
+  let lastError: unknown;
+  for (const secret of secrets) {
+    try {
+      return decryptWithSecret(payload, secret);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Slack install token decrypt failed");
 }
 
 async function redisOrNull() {
@@ -62,7 +94,7 @@ export async function saveSlackInstall(input: {
   const install: SlackWorkspaceInstall = {
     teamId: input.teamId,
     teamName: input.teamName,
-    botTokenEnc: encryptToken(input.botToken),
+    botTokenEnc: encryptSlackInstallToken(input.botToken),
     botUserId: input.botUserId,
     installedByUserId: input.installedByUserId,
     scopes: input.scopes ?? [],
@@ -101,7 +133,17 @@ export async function getSlackInstall(
 export async function getSlackInstallBotToken(teamId: string) {
   const install = await getSlackInstall(teamId);
   if (!install?.botTokenEnc) return undefined;
-  return decryptToken(install.botTokenEnc);
+  try {
+    return decryptSlackInstallToken(install.botTokenEnc);
+  } catch (error) {
+    // Rotating SLACK_CLIENT_SECRET / CRON_SECRET must not drop Events API traffic.
+    // Fall back to SLACK_BOT_TOKEN from env.
+    console.error(
+      "[relay] Slack install token decrypt failed; using env bot token",
+      error,
+    );
+    return undefined;
+  }
 }
 
 export async function deactivateSlackInstall(teamId: string) {
