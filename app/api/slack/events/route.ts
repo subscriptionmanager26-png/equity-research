@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
 import { handleSlackEvent } from "@/lib/handle-slack";
 import { markSlackEventProcessed, unmarkSlackEventProcessed } from "@/lib/jobs";
+import { recordSlackIngest } from "@/lib/slack-ingest";
 import { deactivateSlackInstall } from "@/lib/slack-install";
 import { verifySlackSignature } from "@/lib/slack";
 import type { SlackInboundEvent } from "@/lib/types";
@@ -42,6 +43,19 @@ export async function POST(request: Request) {
         signature,
       })
     ) {
+      await recordSlackIngest({
+        at: new Date().toISOString(),
+        eventType: payload.type ?? "unsigned",
+        channel: payload.event?.channel ?? "",
+        channelType: payload.event?.channel_type,
+        textPreview: "",
+        mentionedIds: [],
+        candidateIds: [],
+        intent: "ignore",
+        reason: "invalid_signature",
+      }).catch((error) => {
+        console.error("[relay] Slack ingest log failed", error);
+      });
       return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
     }
   }

@@ -6,11 +6,16 @@ import { publicStatus } from "@/lib/config";
 import { getJobCount } from "@/lib/jobs";
 import { getStore } from "@/lib/store";
 import { replyUrl } from "@/lib/cursor";
+import { listSlackIngest, summarizeSlackIngest } from "@/lib/slack-ingest";
 import { listSlackInstalls } from "@/lib/slack-install";
 
 export async function GET() {
   try {
-    const [store, jobCount] = await Promise.all([getStore(), getJobCount()]);
+    const [store, jobCount, slackIngest] = await Promise.all([
+      getStore(),
+      getJobCount(),
+      listSlackIngest().catch(() => []),
+    ]);
     const status = publicStatus();
     const slackInstalls = await listSlackInstalls().catch(() => []);
     return NextResponse.json({
@@ -21,6 +26,7 @@ export async function GET() {
         teamId: install.teamId,
         teamName: install.teamName,
         installedAt: install.installedAt,
+        botUserId: install.botUserId,
       })),
       slackEventsPath: "/api/slack/events",
       bot: store.bot
@@ -33,8 +39,11 @@ export async function GET() {
         ? {
             name: store.slackBot.name,
             userId: store.slackBot.userId,
+            checkedAt: store.slackBot.checkedAt,
           }
         : null,
+      slackIngest,
+      slackIngestSummary: summarizeSlackIngest(slackIngest),
       chats: store.chats.slice(0, 5).map((chat) => ({
         chatId: chat.chatId,
         username: chat.username,

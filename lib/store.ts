@@ -20,6 +20,7 @@ const emptyStore = (): StoreData => ({
   processedSlackEvents: [],
   slackPollCursors: {},
   processedSlackMessages: [],
+  slackIngest: [],
 });
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -162,6 +163,7 @@ function normalizeStore(parsed: StoreData): StoreData {
     slackLastPollAt: parsed.slackLastPollAt,
     slackPollNextScheduledAt: parsed.slackPollNextScheduledAt,
     telegramOffset: parsed.telegramOffset,
+    slackIngest: parsed.slackIngest ?? [],
   };
 }
 

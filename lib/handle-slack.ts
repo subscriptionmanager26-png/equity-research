@@ -23,6 +23,10 @@ import {
   stripSlackMentions,
   type SlackTeamContext,
 } from "@/lib/slack";
+import {
+  ingestIntentFromResult,
+  recordSlackIngest,
+} from "@/lib/slack-ingest";
 import { getSlackInstall } from "@/lib/slack-install";
 import type { SlackInboundEvent } from "@/lib/types";
 
@@ -126,19 +130,60 @@ async function resolveSlackTeamContext(
   };
 }
 
+type SlackHandleResult = {
+  ignored?: boolean;
+  reason?: string;
+  jobId?: string;
+  error?: string;
+  followUp?: boolean;
+};
+
+async function noteSlackIngest(
+  event: SlackInboundEvent,
+  ctx: SlackTeamContext,
+  result: SlackHandleResult,
+  classified?: string,
+) {
+  const text = slackEventPlainText(event);
+  await recordSlackIngest({
+    at: new Date().toISOString(),
+    eventType: event.type,
+    channel: event.channel ?? "",
+    channelType: event.channel_type,
+    textPreview: text.slice(0, 120),
+    mentionedIds: mentionedSlackUserIds(text),
+    resolvedBotId: ctx.mentionUserId,
+    candidateIds: ctx.mentionUserIds ?? [],
+    intent: ingestIntentFromResult(result, classified),
+    reason: result.reason ?? result.error,
+    jobId: result.jobId,
+  }).catch((error) => {
+    console.error("[relay] Slack ingest log failed", error);
+  });
+}
+
 export async function handleSlackEvent(
   event: SlackInboundEvent,
   options?: SlackTeamContext,
 ) {
   const ctx = await resolveSlackTeamContext(event, options);
+  const finish = async (
+    result: SlackHandleResult,
+    classified?: string,
+    loggedEvent: SlackInboundEvent = event,
+  ) => {
+    await noteSlackIngest(loggedEvent, ctx, result, classified);
+    return result;
+  };
+
   if (event.type !== "app_mention" && event.type !== "message") {
-    return { ignored: true, reason: event.type };
+    return finish({ ignored: true, reason: event.type });
   }
   if (shouldIgnoreSlackSubtype(event.subtype)) {
-    return { ignored: true, reason: event.subtype ?? "subtype" };
+    return finish({ ignored: true, reason: event.subtype ?? "subtype" });
   }
   if (isRelaySlackOutbound(event)) {
-    return { ignored: true, reason: "relay_outbound" };
+    return finish({ ignored: true, reason: "relay_outbound" });
   }
   const teamId = ctx.teamId || event.team || "";
 
@@ -164,7 +209,11 @@ export async function handleSlackEvent(
     console.info(
       `[relay] Slack event ignored (${enriched.channel}${enriched.channel_type ? `:${enriched.channel_type}` : ""}): not_pocketedge — ${(enriched.text ?? "").slice(0, 80)}`,
     );
-    return { ignored: true, reason: "not_pocketedge" };
+    return finish(
+      { ignored: true, reason: "not_pocketedge" },
+      intent,
+      enriched,
+    );
   }
 
   // Claim only after we intend to act. Otherwise a channel `message` event that
@@ -176,7 +225,11 @@ export async function handleSlackEvent(
     teamId || undefined,
   );
   if (!(await markSlackMessageProcessed(dedupeKey))) {
-    return { ignored: true, reason: "duplicate_message" };
+    return finish(
+      { ignored: true, reason: "duplicate_message" },
+      intent,
+      enriched,
+    );
   }
 
   const result =
@@ -188,7 +241,7 @@ export async function handleSlackEvent(
       console.error("[relay] Slack message claim release failed", error);
     });
   }
-  return result;
+  return finish(result, intent, enriched);
 }
 
 async function handleMention(
