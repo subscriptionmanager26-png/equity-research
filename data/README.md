@@ -1,12 +1,8 @@
 # Nifty Total Market price database
 
-Cloud Agent environments install a local SQLite copy of the Nifty Total Market ~2Y NSE bhavcopy during `scripts/install-agent-env.sh`.
+About two years of NSE bhavcopy for the Nifty Total Market, back-adjusted for corporate actions (not dividends).
 
-| Resource | URL |
-|---|---|
-| Manifest | https://swz2aawt4rtld4wq.public.blob.vercel-storage.com/prices/manifest.json |
-| Database (gzip) | https://swz2aawt4rtld4wq.public.blob.vercel-storage.com/prices/nifty-total-market-2y.sqlite.gz |
-| App proxy | https://momentum-screen-builder-app.vercel.app/api/prices/manifest |
+The `daily-price-db` workflow builds it every weekday evening (IST) with `pipeline/build_price_db.py`, publishes it to the `prices-latest` GitHub release, then starts a Cursor environment build so new agents have it. It publishes nothing if the checks in the builder fail.
 
 ## Installed path
 
@@ -14,25 +10,26 @@ Cloud Agent environments install a local SQLite copy of the Nifty Total Market ~
 $HOME/.local/share/equity-research/prices/nifty-total-market-2y.sqlite
 ```
 
-The install script also writes `$HOME/.local/share/equity-research/prices/PRICES_DB_PATH` with the resolved path.
+`scripts/install-price-database.sh` also writes, next to it:
+
+- `PRICES_DB_PATH`: the database path
+- `PRICES_DB_STATUS`: `OK`, `STALE` or `UNAVAILABLE`, with the newest price date when known
+- `manifest.json`: build time, newest trade date and checksum
+
+The installer never fails an environment build. It keeps the previous copy when a new one cannot be installed.
 
 ## Tables
 
 - `eod_adjusted` — corporate-action adjusted closes (preferred for returns/screens)
 - `eod_raw` — raw NSE bhavcopy closes
 - `ca_cache` — corporate-action payloads per symbol
-- `symbol_metrics` — per-symbol summary metrics from the build pipeline
+- `symbol_metrics` — per-symbol summary metrics
 - `build_meta` — build timestamps and adjustment notes
 
-## Refresh
+## Rebuild by hand
 
-After republishing the blob, sync the repo manifest from the published source of truth:
+Run the `daily-price-db` workflow from the Actions tab.
 
-```bash
-bash scripts/sync-prices-manifest.sh
-bash scripts/verify-prices-manifest.sh
-```
+## Cursor snapshot secrets
 
-Then re-run `bash scripts/install-price-database.sh` in agent environments (or trigger a new environment build).
-
-CI runs `scripts/verify-prices-manifest.sh` on changes to `data/prices-manifest.json` or price install scripts.
+The workflow needs the repository secrets `CURSOR_API_KEY` and `CURSOR_ENVIRONMENT_ID`. Without them it still publishes prices and logs a warning.

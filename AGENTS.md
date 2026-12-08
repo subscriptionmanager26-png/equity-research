@@ -19,5 +19,5 @@ For **any financial instrument** (stock, ticker, company, ETF, fund, bond, earni
 Every Cloud Agent environment installs a local SQLite database during `scripts/install-agent-env.sh`:
 
 - Path: `$HOME/.local/share/equity-research/prices/nifty-total-market-2y.sqlite`
-- Manifest: `data/prices-manifest.json` (source URLs + expected sha256)
+- Freshness: read `PRICES_DB_STATUS` in the same folder. State the newest price date whenever you quote these prices, and say so if the status is `STALE` or `UNAVAILABLE`
 - Use `eod_adjusted` for returns, screens, and backtests; see `data/README.md`

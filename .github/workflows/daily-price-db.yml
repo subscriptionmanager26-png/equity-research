@@ -1,0 +1,66 @@
+name: daily-price-db
+
+on:
+  schedule:
+    # 19:45 IST, Monday to Friday, after NSE publishes the day's bhavcopy.
+    - cron: "15 14 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-price-db
+
+env:
+  TAG: prices-latest
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r pipeline/requirements.txt
+
+      - name: Fetch the previous database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" -p 'nifty-total-market-2y.sqlite.gz' -D previous \
+            || echo "No previous release: this run backfills two years."
+
+      - name: Build and check
+        run: |
+          seed=previous/nifty-total-market-2y.sqlite.gz
+          if [ -f "$seed" ]; then
+            python3 -u pipeline/build_price_db.py --out dist --seed "$seed"
+          else
+            python3 -u pipeline/build_price_db.py --out dist
+          fi
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --latest=false --title "Latest price database" \
+                 --notes "Nifty Total Market prices, replaced every trading day."
+          # Database first, manifest last, so the manifest never points ahead of the file.
+          gh release upload "$TAG" dist/nifty-total-market-2y.sqlite.gz --clobber
+          gh release upload "$TAG" dist/manifest.json --clobber
+
+      - name: Rebuild the Cursor environment snapshot
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          CURSOR_ENVIRONMENT_ID: ${{ secrets.CURSOR_ENVIRONMENT_ID }}
+        run: |
+          if [ -z "$CURSOR_API_KEY" ] || [ -z "$CURSOR_ENVIRONMENT_ID" ]; then
+            echo "::warning::Snapshot not rebuilt: set the CURSOR_API_KEY and CURSOR_ENVIRONMENT_ID secrets."
+            exit 0
+          fi
+          curl -fsS -X POST -u "$CURSOR_API_KEY:" \
+            "https://api.cursor.com/v1/environments/$CURSOR_ENVIRONMENT_ID/builds"
