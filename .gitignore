@@ -53,3 +53,8 @@ agent-tools/
 # local price database copies (installed by scripts/install-price-database.sh)
 data/*.sqlite
 data/*.sqlite.gz
+
+# price database build output
+/pipeline/data/
+/dist/
+__pycache__/
