@@ -51,6 +51,7 @@ In Vercel → **Settings** → **Environment Variables**, add:
 | `TELEGRAM_BOT_TOKEN` | Yes |
 | `TELEGRAM_WEBHOOK_SECRET` | Recommended |
 | `REPLY_WEBHOOK_SECRET` | Recommended |
+| `DASHBOARD_SECRET` | Yes for the web dashboard (32+ random chars; unset = locked) |
 | `CRON_SECRET` | Recommended (protects `/api/cursor/poll`) |
 | `SLACK_BOT_TOKEN` + `SLACK_SIGNING_SECRET` | If using Slack Events API |
 

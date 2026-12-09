@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
 
+import { dashboardAuthError } from "@/lib/dashboard-auth";
 import { listJobs } from "@/lib/jobs";
 import { DASHBOARD_JOB_LIMIT } from "@/lib/job-store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const denied = dashboardAuthError(request);
+  if (denied) return denied;
+
   try {
     const url = new URL(request.url);
     const raw = Number(url.searchParams.get("limit") ?? DASHBOARD_JOB_LIMIT);
